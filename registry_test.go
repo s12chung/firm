@@ -30,6 +30,11 @@ type cycleSelfRef struct {
 	Child *cycleSelfRef
 }
 
+type cycleSelfSlice struct {
+	Name     string
+	Children []cycleSelfSlice
+}
+
 type cycleSliceParent struct {
 	Children []cycleSliceChild
 }
@@ -515,7 +520,7 @@ func TestRegistryBacker_TypeCheck(t *testing.T) {
 func TestRegistry_RegisterType_Recursion(t *testing.T) {
 	cycleError := func(typ string) string {
 		return "RegisterType() with type firm." + typ + ": " +
-			"Registry: type, firm." + typ + ", recurses back to itself via RegistryBacker"
+			"Registry: type, firm." + typ + ", ValidatesSelf() recurses back to itself via RegistryBacker"
 	}
 
 	t.Run("self_rule", func(t *testing.T) {
@@ -538,17 +543,17 @@ func TestRegistry_RegisterType_Recursion(t *testing.T) {
 		// the edge to the not-yet-registered cycleParent terminates the walk, so allow
 		require.NoError(registry.RegisterType(NewDefinition[cycleChild]().
 			Validates(RuleMap{"Parent": {registry.Backed()}})))
-		err := registry.RegisterType(NewDefinition[cycleParent]().
-			Validates(RuleMap{"Child": {registry.Backed()}}))
-		require.EqualError(err, cycleError("cycleParent"))
+		// the backer is nested in the Child field, so the cycle is allowed
+		require.NoError(registry.RegisterType(NewDefinition[cycleParent]().
+			Validates(RuleMap{"Child": {registry.Backed()}})))
 	})
 
 	t.Run("self_reference", func(t *testing.T) {
 		require := require.New(t)
 		registry := &Registry{}
-		err := registry.RegisterType(NewDefinition[cycleSelfRef]().
-			Validates(RuleMap{"Child": {registry.Backed()}}))
-		require.EqualError(err, cycleError("cycleSelfRef"))
+		// the backer is nested in a field rule, so the self-reference is allowed
+		require.NoError(registry.RegisterType(NewDefinition[cycleSelfRef]().
+			Validates(RuleMap{"Child": {registry.Backed()}})))
 	})
 
 	t.Run("elems", func(t *testing.T) {
@@ -556,9 +561,39 @@ func TestRegistry_RegisterType_Recursion(t *testing.T) {
 		registry := &Registry{}
 		require.NoError(registry.RegisterType(NewDefinition[cycleSliceChild]().
 			Validates(RuleMap{"Parent": {registry.Backed()}})))
-		err := registry.RegisterType(NewDefinition[cycleSliceParent]().
-			Validates(RuleMap{"Children": {Elems[[]cycleSliceChild](registry.Backed())}}))
-		require.EqualError(err, cycleError("cycleSliceParent"))
+		// the backer is nested in Elems, so the cycle is allowed
+		require.NoError(registry.RegisterType(NewDefinition[cycleSliceParent]().
+			Validates(RuleMap{"Children": {Elems[[]cycleSliceChild](registry.Backed())}})))
+	})
+
+	t.Run("recurses_self", func(t *testing.T) {
+		require := require.New(t)
+		registry := &Registry{}
+		require.NoError(registry.RegisterType(NewDefinition[cycleSelfSlice]().
+			Validates(RuleMap{
+				"Name":     {presentRule{}},
+				"Children": {Elems[[]cycleSelfSlice](registry.Backed())},
+			})))
+
+		require.Nil(registry.ValidateAny(cycleSelfSlice{
+			Name:     "ok",
+			Children: []cycleSelfSlice{{Name: "child", Children: []cycleSelfSlice{{Name: "grandchild"}}}},
+		}))
+
+		data := cycleSelfSlice{Name: "ok", Children: []cycleSelfSlice{{Name: ""}}}
+		testValidateAll(t, registry, data, presentRuleError(""), "Children.[0].Name."+presentRuleKey)
+	})
+
+	t.Run("recurses_self_mutual", func(t *testing.T) {
+		require := require.New(t)
+		registry := &Registry{}
+		require.NoError(registry.RegisterType(NewDefinition[cycleChild]().
+			Validates(RuleMap{"Parent": {registry.Backed()}})))
+		// both backers are nested in fields, so the closing type registers
+		require.NoError(registry.RegisterType(NewDefinition[cycleParent]().
+			Validates(RuleMap{"Child": {registry.Backed()}})))
+
+		require.Nil(registry.ValidateAny(&cycleParent{Child: &cycleChild{Parent: &cycleParent{}}}))
 	})
 
 	t.Run("custom_validator", func(t *testing.T) {
@@ -566,10 +601,9 @@ func TestRegistry_RegisterType_Recursion(t *testing.T) {
 		registry := &Registry{}
 		require.NoError(registry.RegisterType(NewDefinition[cycleChild]().
 			Validates(RuleMap{"Parent": {registry.Backed()}})))
-		// AllRules() exposes the wrapped Fields validator's stamped backer to the cycle check
-		err := registry.RegisterType(NewDefinition[cycleParent]().
-			Validates(RuleMap{"Child": {cycleCustomVldr{Rule: Fields[cycleChild](RuleMap{"Parent": {registry.Backed()}})}}}))
-		require.EqualError(err, cycleError("cycleParent"))
+		// AllRules() exposes the wrapped Fields validator's backer to the cycle check — nested, so allowed
+		require.NoError(registry.RegisterType(NewDefinition[cycleParent]().
+			Validates(RuleMap{"Child": {cycleCustomVldr{Rule: Fields[cycleChild](RuleMap{"Parent": {registry.Backed()}})}}})))
 	})
 
 	t.Run("custom_validator_without_all_rules", func(t *testing.T) {

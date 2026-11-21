@@ -197,7 +197,7 @@ type backerTarget struct {
 
 const maxRecursionDepth = 100
 
-// checkRecursion errors if backing from rules of the registering typ reaches the typ again,
+// checkRecursion errors if backing from the registering typ's self rules reaches the typ again,
 // as validation would infinitely recurse
 func checkRecursion(r *Registry, typ reflect.Type, rules []Rule) error {
 	check := recursionCheck{origin: backerTarget{r, typ}, visited: map[backerTarget]bool{}}
@@ -233,7 +233,11 @@ func (c recursionCheck) walk(rules []Rule, depth int) error {
 func (c recursionCheck) walkBacker(backer RegistryBacker, depth int) error {
 	target := backerTarget{backer.Registry, backer.typ}
 	if target == c.origin {
-		return fmt.Errorf("Registry: type, %v, recurses back to itself via RegistryBacker", c.origin.typ.String())
+		if depth > 0 {
+			return nil
+		}
+		// the unconditional self-backing: ValidatesSelf(registry.Backed())
+		return fmt.Errorf("Registry: type, %v, ValidatesSelf() recurses back to itself via RegistryBacker", c.origin.typ.String())
 	}
 	if c.visited[target] {
 		return nil
